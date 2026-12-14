@@ -13,7 +13,6 @@
                 "src/patterns.c",
                 "src/file_io.c",
                 "src/world.c",
-                "src/barriers.c",
                 "src/levels.c",
                 "-lraylib", "-lopengl32", "-lgdi32", "-lwinmm", "-lm",
                 "-o", "game.exe"

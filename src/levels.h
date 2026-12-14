@@ -1,9 +1,13 @@
 #ifndef LEVELS_H
 #define LEVELS_H
 
-#include "barriers.h"
 
 // Union для дополнительных параметров уровня (пока не используется, но для соответствия требованию)
+typedef enum {
+    LEVEL_GOAL_SURVIVAL = 0,
+    LEVEL_GOAL_STILL_LIFE = 1,
+    LEVEL_GOAL_OSCILLATOR = 2
+} LevelGoalType;
 typedef union {
     int int_param;
     float float_param;
@@ -15,7 +19,7 @@ typedef struct {
     int width, height;
     int max_start_cells;
     int target_generations;
-    Barriers *barriers;
+    LevelGoalType goal_type;
     char description[256];
     LevelExtra extra;   // демонстрация union
 } Level;

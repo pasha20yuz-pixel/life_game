@@ -4,3 +4,15 @@
 *.bak
 game.log
 progress.dat
+
+# Visual Studio
+.vs/
+
+# Profiling results
+gmon.out
+profile_report.txt
+
+# Backup files
+*.backup
+*.balance-backup
+*.pre_barrier_removal

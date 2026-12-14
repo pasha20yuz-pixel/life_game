@@ -8,7 +8,6 @@
 #include "world.h"
 #include "patterns.h"
 #include "file_io.h"
-#include "barriers.h"
 #include "levels.h"
 
 #define PANEL_WIDTH 300
@@ -22,7 +21,6 @@
 #define COLOR_BUTTON (Color){ 60, 60, 80, 255 }
 #define COLOR_BUTTON_HOVER (Color){ 90, 90, 120, 255 }
 #define COLOR_BUTTON_ACTIVE (Color){ 120, 120, 160, 255 }
-#define COLOR_BARRIER (Color){ 255, 80, 80, 255 }
 
 typedef enum {
     GAME_MODE_CLASSIC,
@@ -105,7 +103,6 @@ void draw_button(const char *text, Rectangle rect, bool hover, bool active);
 void draw_main_menu(GameState *state, Vector2 mouse);
 void draw_classic_ui(GameState *state, Vector2 mouse);
 void draw_campaign_ui(GameState *state, Vector2 mouse);
-void draw_barriers(Barriers *b, int cellSize, int offsetX, int offsetY);
 void handle_main_menu_input(GameState *state, Vector2 mouse);
 void handle_classic_input(GameState *state, Vector2 mouse);
 void handle_campaign_input(GameState *state, Vector2 mouse);
@@ -228,6 +225,15 @@ static int count_live_cells(int **world, int w, int h) {
         for (int x = 0; x < w; x++)
             live += world[y][x];
     return live;
+}
+static bool worlds_equal(int **a, int **b, int width, int height) {
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            if (a[y][x] != b[y][x])
+                return false;
+        }
+    }
+    return true;
 }
 
 void init_classic(GameState *state) {
@@ -364,7 +370,7 @@ void draw_main_menu(GameState *state, Vector2 mouse) {
         DrawRectangle(sw / 2 - 250, sh / 2 - 150, 500, 300, DARKGRAY);
         DrawRectangleLines(sw / 2 - 250, sh / 2 - 150, 500, 300, WHITE);
         DrawText("ABOUT", sw / 2 - 40, sh / 2 - 130, 24, YELLOW);
-        DrawText("Game of Life - Conway's Game with Barriers", sw / 2 - 220, sh / 2 - 90, 16, WHITE);
+        DrawText("Game of Life - Conway's Game", sw / 2 - 220, sh / 2 - 90, 16, WHITE);
         DrawText("Authors: Yuzhalkin P.A., Dubitsky D.A.", sw / 2 - 220, sh / 2 - 60, 16, WHITE);
         DrawText("Group: 5131001/50601, Year: 2026", sw / 2 - 220, sh / 2 - 30, 16, WHITE);
         DrawText("University: SPbPU, Institute: ICCS", sw / 2 - 220, sh / 2, 16, WHITE);
@@ -385,7 +391,7 @@ void draw_main_menu(GameState *state, Vector2 mouse) {
         DrawText("Campaign mode:", sw / 2 - 270, sh / 2 + 30, 16, WHITE);
         DrawText("Left/Right click - place/remove start cells", sw / 2 - 260, sh / 2 + 60, 14, GRAY);
         DrawText("Auto Solve - cycle valid solutions", sw / 2 - 260, sh / 2 + 80, 14, GRAY);
-        DrawText("Goal: keep >= 4 cells alive until target generation", sw / 2 - 260, sh / 2 + 100, 14, GRAY);
+        DrawText("Goal: complete the objective shown for each level", sw / 2 - 260, sh / 2 + 100, 14, GRAY);
         DrawText("Undo - Ctrl+Z", sw / 2 - 260, sh / 2 + 120, 14, GRAY);
         DrawText("Click anywhere to close", sw / 2 - 100, sh / 2 + 180, 14, GRAY);
     }
@@ -537,7 +543,25 @@ void draw_campaign_ui(GameState *state, Vector2 mouse) {
 
     DrawText(TextFormat("Gen: %d / %d", state->campaignGeneration, state->currentLevel->target_generations), panelX + 20, y, 16, YELLOW); y += 24;
     int live = count_live_cells(state->campaignWorld, w, h);
-    DrawText(TextFormat("Live cells: %d (Goal >= 4)", live), panelX + 20, y, 16, live >= 4 ? GREEN : YELLOW); y += 24;
+    DrawText(TextFormat("Live cells: %d", live), panelX + 20, y, 16, live > 0 ? GREEN : RED); y += 24;
+
+    const char *goalText = "Goal: unknown";
+    switch (state->currentLevel->goal_type) {
+        case LEVEL_GOAL_SURVIVAL:
+            goalText = "Goal: keep >= 4 cells alive";
+            break;
+        case LEVEL_GOAL_STILL_LIFE:
+            goalText = "Goal: stable 4-cell structure";
+            break;
+        case LEVEL_GOAL_OSCILLATOR:
+            goalText = "Goal: period-2 oscillator";
+            break;
+        default:
+            break;
+    }
+
+    DrawText(goalText, panelX + 20, y, 14, YELLOW);
+    y += 24;
     DrawText(TextFormat("Start cells: %d / %d", state->startCellsPlaced, state->currentLevel->max_start_cells), panelX + 20, y, 16, YELLOW); y += 24;
     DrawText(TextFormat("Speed: %.1f gen/s", state->speed), panelX + 20, y, 15, LIGHTGRAY); y += 30;
 
@@ -593,18 +617,82 @@ void draw_campaign_ui(GameState *state, Vector2 mouse) {
 bool check_campaign_win(GameState *state) {
     if (!state || !state->currentLevel || !state->campaignWorld)
         return false;
+
     if (state->campaignGeneration < state->currentLevel->target_generations)
         return false;
-    int live = count_live_cells(state->campaignWorld, state->currentLevel->width, state->currentLevel->height);
-    return live >= 4;
-}
 
+    int w = state->currentLevel->width;
+    int h = state->currentLevel->height;
+    int live = count_live_cells(state->campaignWorld, w, h);
+
+    HistoryNode *current = state->campaignHistory.current;
+
+    if (!current || current->generation != state->campaignGeneration)
+        return false;
+
+    switch (state->currentLevel->goal_type) {
+
+        case LEVEL_GOAL_SURVIVAL:
+            return live >= 4;
+
+        case LEVEL_GOAL_STILL_LIFE: {
+            if (live != 4 || !current->prev)
+                return false;
+
+            HistoryNode *previous = current->prev;
+
+            if (previous->generation != state->campaignGeneration - 1)
+                return false;
+
+            return worlds_equal(
+                current->world,
+                previous->world,
+                w,
+                h
+            );
+        }
+
+        case LEVEL_GOAL_OSCILLATOR: {
+            if (state->currentLevel->target_generations != 2 ||
+                state->campaignGeneration != 2 ||
+                !current->prev ||
+                !current->prev->prev)
+                return false;
+
+            HistoryNode *generation1 = current->prev;
+            HistoryNode *initial = generation1->prev;
+
+            if (generation1->generation != 1 ||
+                initial->generation != 0)
+                return false;
+
+            bool returned_to_initial = worlds_equal(
+                current->world,
+                initial->world,
+                w,
+                h
+            );
+
+            bool changed_in_first_generation = !worlds_equal(
+                generation1->world,
+                initial->world,
+                w,
+                h
+            );
+
+            return returned_to_initial && changed_in_first_generation;
+        }
+
+        default:
+            return false;
+    }
+}
 void step_campaign_simulation(GameState *state) {
     if (!state || !state->currentLevel || !state->campaignWorld) return;
     int w = state->currentLevel->width;
     int h = state->currentLevel->height;
 
-    next_generation_with_barriers(state->campaignWorld, state->currentLevel->barriers, w, h, &state->campaignGeneration);
+    next_generation_dynamic(state->campaignWorld, w, h, &state->campaignGeneration);
     history_push(&state->campaignHistory, state->campaignWorld, state->campaignGeneration);
 
     int live = count_live_cells(state->campaignWorld, w, h);
@@ -753,107 +841,186 @@ void auto_solve_campaign(GameState *state) {
     int w = state->currentLevel->width;
     int h = state->currentLevel->height;
     int target = state->currentLevel->target_generations;
-    if (w < 2 || h < 2 || target < 1) return;
+    LevelGoalType goal = state->currentLevel->goal_type;
 
-    int **candidate = (int **)calloc((size_t)h, sizeof(int *));
-    if (!candidate) return;
-    for (int y = 0; y < h; y++) {
-        candidate[y] = (int *)calloc((size_t)w, sizeof(int));
-        if (!candidate[y]) {
-            for (int j = 0; j < y; j++) free(candidate[j]);
-            free(candidate);
+    if (target < 1)
+        return;
+
+    if (goal == LEVEL_GOAL_OSCILLATOR && target != 2)
+        return;
+
+    int totalPositions;
+
+    if (goal == LEVEL_GOAL_OSCILLATOR) {
+        if (w < 3 || h < 3)
             return;
+
+        totalPositions = h * (w - 2) + (h - 2) * w;
+    } else {
+        if (w < 2 || h < 2)
+            return;
+
+        totalPositions = (w - 1) * (h - 1);
+    }
+
+    int **candidate = calloc((size_t)h, sizeof(int *));
+    int **initial = calloc((size_t)h, sizeof(int *));
+    int **previous = calloc((size_t)h, sizeof(int *));
+
+    if (!candidate || !initial || !previous) {
+        free(candidate);
+        free(initial);
+        free(previous);
+        return;
+    }
+
+    bool allocationFailed = false;
+
+    for (int y = 0; y < h; y++) {
+        candidate[y] = calloc((size_t)w, sizeof(int));
+        initial[y] = calloc((size_t)w, sizeof(int));
+        previous[y] = calloc((size_t)w, sizeof(int));
+
+        if (!candidate[y] || !initial[y] || !previous[y]) {
+            allocationFailed = true;
+            break;
         }
     }
 
-    int totalPositions = (w - 1) * (h - 1);
+    if (allocationFailed) {
+        for (int y = 0; y < h; y++) {
+            free(candidate[y]);
+            free(initial[y]);
+            free(previous[y]);
+        }
+
+        free(candidate);
+        free(initial);
+        free(previous);
+        return;
+    }
+
     bool solved = false;
-    int chosenSy = 0, chosenSx = 0;
+    int chosenCells = 0;
 
     for (int offset = 0; offset < totalPositions; offset++) {
         int idx = (state->autoSolveCursor + offset) % totalPositions;
-        int sy = idx / (w - 1);
-        int sx = idx % (w - 1);
 
         for (int y = 0; y < h; y++)
             memset(candidate[y], 0, (size_t)w * sizeof(int));
 
-        candidate[sy][sx]         = 1;
-        candidate[sy][sx + 1]     = 1;
-        candidate[sy + 1][sx]     = 1;
-        candidate[sy + 1][sx + 1] = 1;
+        if (goal == LEVEL_GOAL_OSCILLATOR) {
+            int horizontalCount = h * (w - 2);
+
+            if (idx < horizontalCount) {
+                int sy = idx / (w - 2);
+                int sx = idx % (w - 2);
+
+                candidate[sy][sx] = 1;
+                candidate[sy][sx + 1] = 1;
+                candidate[sy][sx + 2] = 1;
+            } else {
+                idx -= horizontalCount;
+
+                int sy = idx / w;
+                int sx = idx % w;
+
+                candidate[sy][sx] = 1;
+                candidate[sy + 1][sx] = 1;
+                candidate[sy + 2][sx] = 1;
+            }
+        } else {
+            int sy = idx / (w - 1);
+            int sx = idx % (w - 1);
+
+            candidate[sy][sx] = 1;
+            candidate[sy][sx + 1] = 1;
+            candidate[sy + 1][sx] = 1;
+            candidate[sy + 1][sx + 1] = 1;
+        }
+
+        for (int y = 0; y < h; y++)
+            memcpy(initial[y], candidate[y], (size_t)w * sizeof(int));
 
         int generation = 0;
-        bool survives = true;
+        bool valid = true;
 
         while (generation < target) {
-            next_generation_with_barriers(candidate, state->currentLevel->barriers, w, h, &generation);
-            if (count_live_cells(candidate, w, h) < 4) {
-                survives = false;
+            for (int y = 0; y < h; y++)
+                memcpy(previous[y], candidate[y], (size_t)w * sizeof(int));
+
+            next_generation_dynamic(candidate, w, h, &generation);
+
+            int live = count_live_cells(candidate, w, h);
+
+            if (goal == LEVEL_GOAL_SURVIVAL && live < 4) {
+                valid = false;
                 break;
             }
         }
 
-        if (survives) {
-            chosenSy = sy;
-            chosenSx = sx;
-            state->autoSolveCursor = (idx + 1) % totalPositions;
+        if (valid) {
+            if (goal == LEVEL_GOAL_STILL_LIFE) {
+                valid = count_live_cells(candidate, w, h) == 4 &&
+                    worlds_equal(candidate, previous, w, h);
+            } else if (goal == LEVEL_GOAL_OSCILLATOR) {
+                bool changed = !worlds_equal(previous, initial, w, h);
+                bool returned = worlds_equal(candidate, initial, w, h);
+
+                valid = changed && returned;
+            }
+        }
+
+        if (valid) {
+            for (int y = 0; y < h; y++)
+                memcpy(
+                    state->campaignWorld[y],
+                    candidate[y],
+                    (size_t)w * sizeof(int)
+                );
+
+            chosenCells = count_live_cells(candidate, w, h);
+            state->autoSolveCursor = (idx + offset + 1) % totalPositions;
             solved = true;
             break;
         }
     }
 
-    for (int y = 0; y < h; y++) free(candidate[y]);
+    for (int y = 0; y < h; y++) {
+        free(candidate[y]);
+        free(initial[y]);
+        free(previous[y]);
+    }
+
     free(candidate);
+    free(initial);
+    free(previous);
 
     if (!solved) {
-        log_event("Auto Solve: no valid configuration found for level %d", state->currentLevelId);
+        log_event(
+            "Auto Solve: no valid configuration found for level %d",
+            state->currentLevelId
+        );
         return;
     }
 
-    for (int y = 0; y < h; y++)
-        memset(state->campaignWorld[y], 0, (size_t)w * sizeof(int));
-
-    state->campaignWorld[chosenSy][chosenSx]         = 1;
-    state->campaignWorld[chosenSy][chosenSx + 1]     = 1;
-    state->campaignWorld[chosenSy + 1][chosenSx]     = 1;
-    state->campaignWorld[chosenSy + 1][chosenSx + 1] = 1;
-
-    state->startCellsPlaced = 4;
+    state->startCellsPlaced = chosenCells;
     state->campaignGeneration = 0;
+
     history_reset(&state->campaignHistory);
     history_push(&state->campaignHistory, state->campaignWorld, 0);
-    log_event("Auto Solve placed solution at (%d, %d) for level %d", chosenSx, chosenSy, state->currentLevelId);
-}
 
-void draw_barriers(Barriers *b, int cellSize, int offsetX, int offsetY) {
-    if (!b) return;
-    /* Горизонтальный барьер между (y, x) и (y, x+1) — вертикальная красная грань */
-    for (int y = 0; y < b->height; y++) {
-        for (int x = 0; x < b->width - 1; x++) {
-            if (has_h_barrier(b, y, x)) {
-                Vector2 p1 = { (float)(offsetX + (x + 1) * cellSize), (float)(offsetY + y * cellSize) };
-                Vector2 p2 = { (float)(offsetX + (x + 1) * cellSize), (float)(offsetY + (y + 1) * cellSize) };
-                DrawLineEx(p1, p2, 3.0f, COLOR_BARRIER);
-            }
-        }
-    }
-    /* Вертикальный барьер между (y, x) и (y+1, x) — горизонтальная красная грань */
-    for (int y = 0; y < b->height - 1; y++) {
-        for (int x = 0; x < b->width; x++) {
-            if (has_v_barrier(b, y, x)) {
-                Vector2 p1 = { (float)(offsetX + x * cellSize), (float)(offsetY + (y + 1) * cellSize) };
-                Vector2 p2 = { (float)(offsetX + (x + 1) * cellSize), (float)(offsetY + (y + 1) * cellSize) };
-                DrawLineEx(p1, p2, 3.0f, COLOR_BARRIER);
-            }
-        }
-    }
+    log_event(
+        "Auto Solve found solution for level %d (%d cells)",
+        state->currentLevelId,
+        chosenCells
+    );
 }
 
 int main(int argc, char *argv[]) {
     if (argc > 1) {
         if (strcmp(argv[1], "--help") == 0) {
-            printf("Game of Life - Conway's Game with barriers and campaign\n");
+            printf("Game of Life - Conway's Game with campaign\n");
             printf("Usage: game.exe [--help] [--version]\n");
             return 0;
         }
@@ -944,7 +1111,6 @@ int main(int argc, char *argv[]) {
                     for (int i = 0; i <= w; i++) DrawLine(i * state.cellSize, 0, i * state.cellSize, gameH, COLOR_GRID);
                     for (int i = 0; i <= h; i++) DrawLine(0, i * state.cellSize, gameW, i * state.cellSize, COLOR_GRID);
                 }
-                draw_barriers(state.currentLevel->barriers, state.cellSize, 0, 0);
                 draw_campaign_ui(&state, mouse);
                 handle_campaign_input(&state, mouse);
 

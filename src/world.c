@@ -40,45 +40,68 @@ int count_live_cells_static(int world[HEIGHT][WIDTH]) {
     return cnt;
 }
 
-// === Функции с барьерами ===
-int count_neighbors_with_barriers(int **world, Barriers *b, int width, int height, int y, int x) {
+// === Функции для динамических игровых полей ===
+
+int count_neighbors_dynamic(int **world, int width, int height, int y, int x) {
     int count = 0;
+
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             if (dx == 0 && dy == 0) continue;
+
             int ny = y + dy;
             int nx = x + dx;
+
             if (ny >= 0 && ny < height && nx >= 0 && nx < width) {
-                if (b && has_barrier_between(b, y, x, ny, nx)) continue;
                 count += world[ny][nx];
             }
         }
     }
+
     return count;
 }
 
-void next_generation_with_barriers(int **world, Barriers *b, int width, int height, int *generation) {
-    int **new_world = (int**)malloc(height * sizeof(int*));
-    for (int i = 0; i < height; i++) {
-        new_world[i] = (int*)calloc(width, sizeof(int));
-    }
-    
+void next_generation_dynamic(int **world, int width, int height, int *generation) {
+    if (!world || width <= 0 || height <= 0) return;
+
+    int **new_world = (int**)calloc(height, sizeof(int*));
+    if (!new_world) return;
+
     for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) {
-            int neighbors = count_neighbors_with_barriers(world, b, width, height, y, x);
-            if (world[y][x] == 1)
-                new_world[y][x] = (neighbors == 2 || neighbors == 3) ? 1 : 0;
-            else
-                new_world[y][x] = (neighbors == 3) ? 1 : 0;
+        new_world[y] = (int*)calloc(width, sizeof(int));
+
+        if (!new_world[y]) {
+            for (int i = 0; i < y; i++) {
+                free(new_world[i]);
+            }
+            free(new_world);
+            return;
         }
     }
-    
+
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            int neighbors = count_neighbors_dynamic(world, width, height, y, x);
+
+            if (world[y][x] == 1) {
+                new_world[y][x] = (neighbors == 2 || neighbors == 3) ? 1 : 0;
+            } else {
+                new_world[y][x] = (neighbors == 3) ? 1 : 0;
+            }
+        }
+    }
+
     for (int y = 0; y < height; y++) {
         for (int x = 0; x < width; x++) {
             world[y][x] = new_world[y][x];
         }
+
         free(new_world[y]);
     }
+
     free(new_world);
-    if (generation) (*generation)++;
+
+    if (generation) {
+        (*generation)++;
+    }
 }
