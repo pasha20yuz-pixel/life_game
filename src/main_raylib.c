@@ -90,6 +90,7 @@ typedef struct {
     bool showAbout;
     bool showHelp;
     bool showDifficultyMenu;
+    bool shouldExit;
 
     MainMenuButtons mainBtns;
     ClassicButtons classicBtns;
@@ -418,7 +419,7 @@ void handle_main_menu_input(GameState *state, Vector2 mouse) {
         } else if (CheckCollisionPointRec(mouse, state->mainBtns.help)) {
             state->showHelp = true;
         } else if (CheckCollisionPointRec(mouse, state->mainBtns.exit)) {
-            CloseWindow();
+            state->shouldExit = true;
         }
     }
 }
@@ -494,11 +495,16 @@ void handle_classic_input(GameState *state, Vector2 mouse) {
             log_event("Cleared world");
         } else if (CheckCollisionPointRec(mouse, state->classicBtns.menu)) {
             state->showMenu = true;
-            log_event("Return to menu from classic");
+            log_event("Return to menu from classic at generation %d", state->classicGeneration);
         }
     }
 
-    if (IsKeyPressed(KEY_SPACE)) state->paused = !state->paused;
+    if (IsKeyPressed(KEY_SPACE)) {
+        state->paused = !state->paused;
+        log_event("Classic simulation %s at generation %d",
+                  state->paused ? "paused" : "started",
+                  state->classicGeneration);
+    }
     if (IsKeyPressed(KEY_ENTER) && state->paused) {
         next_generation(state->classicWorld);
         state->classicGeneration++;
@@ -1044,7 +1050,7 @@ int main(int argc, char *argv[]) {
 
     log_event("Program started");
 
-    while (!WindowShouldClose()) {
+    while (!WindowShouldClose() && !state.shouldExit) {
         float dt = GetFrameTime();
         Vector2 mouse = GetMousePosition();
 
