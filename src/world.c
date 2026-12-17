@@ -1,5 +1,4 @@
 ﻿#include "world.h"
-#include <emmintrin.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -81,6 +80,87 @@ static inline void add_neighbors_safe(int *neighbor_counts, int width, int heigh
     }
 }
 
+#if defined(__x86_64__) && defined(__GNUC__)
+static inline void add_neighbors_inner(int *count_row, int width, int x) {
+    int *mid = count_row + x;
+    int *prev = mid - width;
+    int *next = mid + width;
+
+    __asm__ (
+        "addl $1, -4(%[prev])\n\t"
+        "addl $1,   (%[prev])\n\t"
+        "addl $1,  4(%[prev])\n\t"
+        "addl $1, -4(%[mid])\n\t"
+        "addl $1,  4(%[mid])\n\t"
+        "addl $1, -4(%[next])\n\t"
+        "addl $1,   (%[next])\n\t"
+        "addl $1,  4(%[next])\n\t"
+        :
+        : [prev] "r" (prev), [mid] "r" (mid), [next] "r" (next)
+        : "memory"
+    );
+}
+
+// Целиком ассемблерный цикл поиска непустого блока из 4 int (pxor вынесен за цикл)
+static inline int find_nonzero_4_asm(const int *row, int x, int limit) {
+    int count = (limit - x) >> 2;
+    if (count <= 0) return limit;
+
+    const int *p = row + x;
+    int idx = x;
+    __asm__ (
+        "pxor %%xmm0, %%xmm0\n\t"
+        ".align 16\n\t"
+        "1:\n\t"
+        "movdqu (%[p]), %%xmm1\n\t"
+        "pcmpeqd %%xmm0, %%xmm1\n\t"
+        "pmovmskb %%xmm1, %%eax\n\t"
+        "cmpl $0xFFFF, %%eax\n\t"
+        "jne 2f\n\t"
+        "addq $16, %[p]\n\t"
+        "addl $4, %[idx]\n\t"
+        "decl %[rem]\n\t"
+        "jnz 1b\n\t"
+        "2:\n\t"
+        : [p] "+r" (p), [idx] "+r" (idx), [rem] "+r" (count)
+        :
+        : "eax", "xmm0", "xmm1", "cc"
+    );
+    return idx;
+}
+
+// Целиком ассемблерный цикл поиска непустого блока (world != 0 || count != 0)
+static inline int find_nonzero_pair_4_asm(const int *w, const int *c, int x, int limit) {
+    int count = (limit - x) >> 2;
+    if (count <= 0) return limit;
+
+    const int *pw = w + x;
+    const int *pc = c + x;
+    int idx = x;
+    __asm__ (
+        "pxor %%xmm0, %%xmm0\n\t"
+        ".align 16\n\t"
+        "1:\n\t"
+        "movdqu (%[pw]), %%xmm1\n\t"
+        "movdqu (%[pc]), %%xmm2\n\t"
+        "por %%xmm2, %%xmm1\n\t"
+        "pcmpeqd %%xmm0, %%xmm1\n\t"
+        "pmovmskb %%xmm1, %%eax\n\t"
+        "cmpl $0xFFFF, %%eax\n\t"
+        "jne 2f\n\t"
+        "addq $16, %[pw]\n\t"
+        "addq $16, %[pc]\n\t"
+        "addl $4, %[idx]\n\t"
+        "decl %[rem]\n\t"
+        "jnz 1b\n\t"
+        "2:\n\t"
+        : [pw] "+r" (pw), [pc] "+r" (pc), [idx] "+r" (idx), [rem] "+r" (count)
+        :
+        : "eax", "xmm0", "xmm1", "xmm2", "cc"
+    );
+    return idx;
+}
+#else
 static inline void add_neighbors_inner(int *count_row, int width, int x) {
     int *prev_row = count_row - width;
     int *next_row = count_row + width;
@@ -96,6 +176,24 @@ static inline void add_neighbors_inner(int *count_row, int width, int x) {
     next_row[x]++;
     next_row[x + 1]++;
 }
+
+static inline int find_nonzero_4_asm(const int *row, int x, int limit) {
+    while (x + 3 < limit) {
+        if ((row[x] | row[x + 1] | row[x + 2] | row[x + 3]) != 0) break;
+        x += 4;
+    }
+    return x;
+}
+
+static inline int find_nonzero_pair_4_asm(const int *w, const int *c, int x, int limit) {
+    while (x + 3 < limit) {
+        if ((w[x] | w[x + 1] | w[x + 2] | w[x + 3] |
+             c[x] | c[x + 1] | c[x + 2] | c[x + 3]) != 0) break;
+        x += 4;
+    }
+    return x;
+}
+#endif
 
 void next_generation_dynamic(int **world, int width, int height, int *generation) {
     if (!world || width <= 0 || height <= 0) return;
@@ -114,20 +212,17 @@ void next_generation_dynamic(int **world, int width, int height, int *generation
 
     int last_y = height - 1;
     int last_x = width - 1;
-    __m128i zero = _mm_setzero_si128();
 
-    // Первый проход: пропускаем пустые блоки по 4 клетки через SSE2
+    // Первый проход: ассемблерный цикл сканирования строки + обновление 8 соседей
     for (int y = 0; y < height; y++) {
         const int *row = world[y];
         int *count_row = neighbor_counts + (size_t)y * (size_t)width;
         int inside_y = (y > 0 && y < last_y);
         int x = 0;
 
-        for (; x + 3 < width; x += 4) {
-            __m128i v = _mm_loadu_si128((const __m128i *)(row + x));
-            if (_mm_movemask_epi8(_mm_cmpeq_epi32(v, zero)) == 0xFFFF) {
-                continue;
-            }
+        while (x + 3 < width) {
+            x = find_nonzero_4_asm(row, x, width);
+            if (x + 3 >= width) break;
 
             for (int k = 0; k < 4; k++) {
                 int cx = x + k;
@@ -139,6 +234,7 @@ void next_generation_dynamic(int **world, int width, int height, int *generation
                     add_neighbors_safe(neighbor_counts, width, height, y, cx);
                 }
             }
+            x += 4;
         }
 
         // Хвост строки
@@ -153,19 +249,15 @@ void next_generation_dynamic(int **world, int width, int height, int *generation
         }
     }
 
-    // Второй проход: пропускаем блоки по 4 клетки, где и world == 0, и count == 0
+    // Второй проход: ассемблерный цикл пропуска пустых блоков (world == 0 && count == 0)
     for (int y = 0; y < height; y++) {
         int *row = world[y];
         const int *count_row = neighbor_counts + (size_t)y * (size_t)width;
         int x = 0;
 
-        for (; x + 3 < width; x += 4) {
-            __m128i w = _mm_loadu_si128((const __m128i *)(row + x));
-            __m128i c = _mm_loadu_si128((const __m128i *)(count_row + x));
-            __m128i combined = _mm_or_si128(w, c);
-            if (_mm_movemask_epi8(_mm_cmpeq_epi32(combined, zero)) == 0xFFFF) {
-                continue;
-            }
+        while (x + 3 < width) {
+            x = find_nonzero_pair_4_asm(row, count_row, x, width);
+            if (x + 3 >= width) break;
 
             for (int k = 0; k < 4; k++) {
                 int cx = x + k;
@@ -176,6 +268,7 @@ void next_generation_dynamic(int **world, int width, int height, int *generation
                     row[cx] = 1;
                 }
             }
+            x += 4;
         }
 
         // Хвост строки
