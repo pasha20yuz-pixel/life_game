@@ -1,6 +1,9 @@
-#include "world.h"
+﻿#include "world.h"
 #include <stdlib.h>
 #include <string.h>
+
+static int *g_neighbor_counts = NULL;
+static size_t g_neighbor_capacity = 0;
 
 int count_neighbors(int world[HEIGHT][WIDTH], int y, int x) {
     int count = 0;
@@ -64,38 +67,18 @@ int count_neighbors_dynamic(int **world, int width, int height, int y, int x) {
 void next_generation_dynamic(int **world, int width, int height, int *generation) {
     if (!world || width <= 0 || height <= 0) return;
 
-    // Массив для подсчёта соседей каждой клетки.
-    int *neighbor_counts = (int*)calloc(
-        (size_t)width * height,
-        sizeof(int)
-    );
+    size_t total = (size_t)width * (size_t)height;
 
-    if (!neighbor_counts) return;
-
-    // Массив для следующего поколения.
-    int **new_world = (int**)calloc(height, sizeof(int*));
-
-    if (!new_world) {
-        free(neighbor_counts);
-        return;
+    if (total > g_neighbor_capacity) {
+        int *new_buf = (int *)realloc(g_neighbor_counts, total * sizeof(int));
+        if (!new_buf) return;
+        g_neighbor_counts = new_buf;
+        g_neighbor_capacity = total;
     }
 
-    for (int y = 0; y < height; y++) {
-        new_world[y] = (int*)calloc(width, sizeof(int));
+    int *neighbor_counts = g_neighbor_counts;
+    memset(neighbor_counts, 0, total * sizeof(int));
 
-        if (!new_world[y]) {
-            for (int i = 0; i < y; i++) {
-                free(new_world[i]);
-            }
-
-            free(new_world);
-            free(neighbor_counts);
-            return;
-        }
-    }
-
-    // Первый проход: учитываем вклад каждой живой клетки
-    // в количество соседей окружающих её клеток.
     for (int y = 0; y < height; y++) {
         for (int x = 0; x < width; x++) {
             if (world[y][x] == 0) continue;
@@ -117,31 +100,17 @@ void next_generation_dynamic(int **world, int width, int height, int *generation
         }
     }
 
-    // Второй проход: формируем следующее поколение.
     for (int y = 0; y < height; y++) {
         for (int x = 0; x < width; x++) {
             int neighbors = neighbor_counts[y * width + x];
 
             if (world[y][x] == 1) {
-                new_world[y][x] =
-                    (neighbors == 2 || neighbors == 3) ? 1 : 0;
+                world[y][x] = (neighbors == 2 || neighbors == 3) ? 1 : 0;
             } else {
-                new_world[y][x] = (neighbors == 3) ? 1 : 0;
+                world[y][x] = (neighbors == 3) ? 1 : 0;
             }
         }
     }
-
-    // Копируем результат в исходное поле.
-    for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) {
-            world[y][x] = new_world[y][x];
-        }
-
-        free(new_world[y]);
-    }
-
-    free(new_world);
-    free(neighbor_counts);
 
     if (generation) {
         (*generation)++;
