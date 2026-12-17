@@ -79,36 +79,60 @@ void next_generation_dynamic(int **world, int width, int height, int *generation
     int *neighbor_counts = g_neighbor_counts;
     memset(neighbor_counts, 0, total * sizeof(int));
 
+    int last_y = height - 1;
+    int last_x = width - 1;
+
+    // Первый проход: накопление соседей с выносом инвариантов и развёрткой 3x3
     for (int y = 0; y < height; y++) {
+        int *row = world[y];
+        int *count_row = neighbor_counts + (size_t)y * (size_t)width;
+        int inside_y = (y > 0 && y < last_y);
+
         for (int x = 0; x < width; x++) {
-            if (world[y][x] == 0) continue;
+            if (row[x] == 0) continue;
 
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dx = -1; dx <= 1; dx++) {
-                    if (dx == 0 && dy == 0) continue;
+            if (inside_y && x > 0 && x < last_x) {
+                // Внутренняя клетка: все 8 соседей гарантированно в пределах поля
+                int *prev_row = count_row - width;
+                int *next_row = count_row + width;
 
+                prev_row[x - 1]++;
+                prev_row[x]++;
+                prev_row[x + 1]++;
+
+                count_row[x - 1]++;
+                count_row[x + 1]++;
+
+                next_row[x - 1]++;
+                next_row[x]++;
+                next_row[x + 1]++;
+            } else {
+                // Граничная клетка: проверяем границы
+                for (int dy = -1; dy <= 1; dy++) {
                     int ny = y + dy;
-                    int nx = x + dx;
+                    if (ny < 0 || ny >= height) continue;
+                    int *target_row = neighbor_counts + (size_t)ny * (size_t)width;
 
-                    if (ny >= 0 && ny < height &&
-                        nx >= 0 && nx < width) {
-
-                        neighbor_counts[ny * width + nx]++;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = x + dx;
+                        if (nx >= 0 && nx < width) {
+                            target_row[nx]++;
+                        }
                     }
                 }
             }
         }
     }
 
+    // Второй проход: обновление клеток без вложенного if/else
     for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) {
-            int neighbors = neighbor_counts[y * width + x];
+        int *row = world[y];
+        int *count_row = neighbor_counts + (size_t)y * (size_t)width;
 
-            if (world[y][x] == 1) {
-                world[y][x] = (neighbors == 2 || neighbors == 3) ? 1 : 0;
-            } else {
-                world[y][x] = (neighbors == 3) ? 1 : 0;
-            }
+        for (int x = 0; x < width; x++) {
+            int n = count_row[x];
+            row[x] = (n == 3 || (n == 2 && row[x] == 1)) ? 1 : 0;
         }
     }
 
